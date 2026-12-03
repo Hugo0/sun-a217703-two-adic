@@ -1,0 +1,56 @@
+name: Verify Lean 4 Proofs
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install elan
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Checkout pinned formal-conjectures and fetch Mathlib cache
+        run: |
+          git clone --no-checkout https://github.com/google-deepmind/formal-conjectures.git /tmp/fc
+          git -C /tmp/fc fetch --depth=1 origin 9097e2f90e66d2f6244209cb1c07f7120d17ec53
+          git -C /tmp/fc checkout 9097e2f90e66d2f6244209cb1c07f7120d17ec53
+          cd /tmp/fc
+          lake exe cache get
+          lake build 'FormalConjectures.OEIS.«217703»'
+
+      - name: Compile and axiom-audit A217703ValuationLaw.lean
+        run: |
+          cp "$GITHUB_WORKSPACE/A217703ValuationLaw.lean" /tmp/fc/Audit.lean
+          cat <<'AUDIT' >> /tmp/fc/Audit.lean
+
+          #print axioms GrokbotA217703.theoremA
+          #print axioms GrokbotA217703.theoremB
+          #print axioms GrokbotA217703.valuationLaw
+          #print axioms GrokbotA217703.at_most_one_root
+          AUDIT
+          cd /tmp/fc
+          lake env lean Audit.lean | tee /tmp/audit.log
+          python3 -c '
+          log = open("/tmp/audit.log").read()
+          allowed = {"propext", "Classical.choice", "Quot.sound"}
+          lines = [l for l in log.splitlines() if "depends on axioms:" in l]
+          assert len(lines) == 4, f"Expected 4 axiom reports, got {len(lines)}: {lines}"
+          for l in lines:
+              axioms = {a.strip() for a in l.split("[", 1)[1].rstrip("]").split(",") if a.strip()}
+              assert axioms <= allowed, f"Disallowed axioms in: {l}"
+          print("ALL 4 THEOREMS AXIOM-CLEAN:", lines)
+          '
+
+      - name: Run tools/check.sh on R2.H2.R1 reduction (if present)
+        if: hashFiles('tmp_check/reductions/OeisA217703.conjecture_1.R2.H2.R1.lean') != ''
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/tmp_check/data"
+          curl -fsSL https://raw.githubusercontent.com/lefttosolve2/open-math-agents/main/data/catalog.json -o "$GITHUB_WORKSPACE/tmp_check/data/catalog.json"
+          cd "$GITHUB_WORKSPACE/tmp_check"
+          OMA_FC=/tmp/fc bash tools/check.sh reductions/OeisA217703.conjecture_1.R2.H2.R1.lean
